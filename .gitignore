@@ -1,0 +1,13 @@
+# Ignorar arquivos locais do Terraform (os binários pesados)
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+
+# Ignorar variáveis secretas locais
+*.tfvars
+*.tfvars.json
+
+# Ignorar arquivos de log e o index de teste local
+*.log
+index.html

@@ -1,0 +1,250 @@
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = "us-east-1"
+}
+
+# ==========================================
+# 1. REDE (VPC E SUB-REDES PRIVADAS)
+# ==========================================
+
+resource "aws_vpc" "vpc_techstock_cristiano" {
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_hostnames = true
+  enable_dns_support   = true
+
+  tags = {
+    Name = "vpc-techstock-cristiano"
+  }
+}
+
+resource "aws_subnet" "subnet_priv_backend_cristiano" {
+  vpc_id            = aws_vpc.vpc_techstock_cristiano.id
+  cidr_block        = "10.0.1.0/24"
+  availability_zone = "us-east-1a"
+
+  tags = {
+    Name = "subnet-priv-backend-cristiano"
+  }
+}
+
+resource "aws_subnet" "subnet_priv_db_cristiano" {
+  vpc_id            = aws_vpc.vpc_techstock_cristiano.id
+  cidr_block        = "10.0.2.0/24"
+  availability_zone = "us-east-1b"
+
+  tags = {
+    Name = "subnet-priv-db-cristiano"
+  }
+}
+
+# ==========================================
+# 2. FRONTEND (S3 STATIC WEBSITE HOSTING)
+# ==========================================
+
+# Criação do Bucket S3
+resource "aws_s3_bucket" "frontend_bucket_cristiano" {
+  bucket        = "techstock-frontend-cristiano"
+  force_destroy = true
+
+  tags = {
+    Name = "techstock-frontend-cristiano"
+  }
+}
+
+# Libera o Bloqueio de Acesso Público para permitir hospedagem de site
+resource "aws_s3_bucket_public_access_block" "frontend_bucket_access" {
+  bucket = aws_s3_bucket.frontend_bucket_cristiano.id
+
+  block_public_acls       = false
+  block_public_policy     = false
+  ignore_public_acls      = false
+  restrict_public_buckets = false
+}
+
+# Ativa o mapeamento do bucket como site estático
+resource "aws_s3_bucket_website_configuration" "frontend_website" {
+  bucket = aws_s3_bucket.frontend_bucket_cristiano.id
+
+  index_document {
+    suffix = "index.html"
+  }
+
+  error_document {
+    key = "error.html"
+  }
+}
+
+# Aplica a Política de Leitura Pública obrigatória para o site
+resource "aws_s3_bucket_policy" "frontend_policy_cristiano" {
+  depends_on = [aws_s3_bucket_public_access_block.frontend_bucket_access]
+  bucket     = aws_s3_bucket.frontend_bucket_cristiano.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "PublicReadGetObject"
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = "s3:GetObject"
+        Resource  = "${aws_s3_bucket.frontend_bucket_cristiano.arn}/*"
+      }
+    ]
+  })
+}
+
+# ==========================================
+# 3. SECURITY GROUPS (SEGURANÇA DA REDE)
+# ==========================================
+
+# Security Group para o Backend EC2
+resource "aws_security_group" "sg_backend_cristiano" {
+  name        = "backend-cristiano"
+  description = "Permite acesso ao backend do TechStock"
+  vpc_id      = aws_vpc.vpc_techstock_cristiano.id
+
+  ingress {
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    from_port   = 8000
+    to_port     = 8000
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "backend-cristiano"
+  }
+}
+
+# Security Group para o RDS (Banco de Dados)
+resource "aws_security_group" "sg_db_cristiano" {
+  name        = "db-cristiano"
+  description = "Permite conexao do Backend e do Power BI ao Banco de Dados"
+  vpc_id      = aws_vpc.vpc_techstock_cristiano.id
+
+  ingress {
+    from_port       = 5432
+    to_port         = 5432
+    protocol        = "tcp"
+    security_groups = [aws_security_group.sg_backend_cristiano.id]
+  }
+
+  ingress {
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "sg-db-cristiano"
+  }
+}
+
+# ==========================================
+# 4. COMPUTAÇÃO (BACKEND EC2)
+# ==========================================
+
+resource "aws_instance" "backend_server_cristiano" {
+  ami           = "ami-0c7217cdde317cfec" # Ubuntu 22.04 LTS em us-east-1
+  instance_type = "t2.micro"
+
+  subnet_id              = aws_subnet.subnet_priv_backend_cristiano.id
+  vpc_security_group_ids = [aws_security_group.sg_backend_cristiano.id]
+  key_name               = "vockey"
+
+  tags = {
+    Name = "ec2-backend-techstock-cristiano"
+  }
+}
+
+# ==========================================
+# 5. DADOS (RDS POSTGRESQL PARA POWER BI)
+# ==========================================
+
+resource "aws_db_subnet_group" "rds_subnet_group_cristiano" {
+  name       = "rds-subnet-group-cristiano"
+  subnet_ids = [aws_subnet.subnet_priv_backend_cristiano.id, aws_subnet.subnet_priv_db_cristiano.id]
+
+  tags = {
+    Name = "rds-subnet-group-cristiano"
+  }
+}
+
+resource "aws_db_instance" "postgres_db_cristiano" {
+  allocated_storage      = 20
+  max_allocated_storage  = 100
+  db_name                = "techstockdb"
+  engine                 = "postgres"
+  engine_version         = "15"
+  instance_class         = "db.t3.micro"
+  username               = "techstock_admin"
+  password               = "SenhaSeguraTechStock2026!"
+  db_subnet_group_name   = aws_db_subnet_group.rds_subnet_group_cristiano.name
+  vpc_security_group_ids = [aws_security_group.sg_db_cristiano.id]
+  skip_final_snapshot    = true
+  publicly_accessible    = false
+
+  tags = {
+    Name = "rds-postgres-techstock-cristiano"
+  }
+}
+
+# ==========================================
+# 6. OUTPUTS (ORGANIZADOS NO FINAL)
+# ==========================================
+
+output "s3_website_url" {
+  value       = aws_s3_bucket_website_configuration.frontend_website.website_endpoint
+  description = "URL publica do Frontend do TechStock"
+}
+
+output "vpc_id" {
+  value       = aws_vpc.vpc_techstock_cristiano.id
+  description = "ID da VPC criada para a Honey Badger"
+}
+
+output "backend_private_ip" {
+  value       = aws_instance.backend_server_cristiano.private_ip
+  description = "IP Privado da EC2 do Backend"
+}
+
+output "rds_endpoint" {
+  value       = aws_db_instance.postgres_db_cristiano.endpoint
+  description = "Endpoint de conexao do Banco de Dados para o Power BI"
+}
