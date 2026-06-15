@@ -4,6 +4,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 3.0"
+    }
   }
 }
 
@@ -11,8 +15,12 @@ provider "aws" {
   region = "us-east-1"
 }
 
+provider "azurerm" {
+  features {}
+}
+
 # ==========================================
-# 1. REDE (VPC E SUB-REDES PRIVADAS)
+# 1. REDE (VPC E SUB-REDES)
 # ==========================================
 
 resource "aws_vpc" "vpc_techstock_cristiano" {
@@ -22,6 +30,26 @@ resource "aws_vpc" "vpc_techstock_cristiano" {
 
   tags = {
     Name = "vpc-techstock-cristiano"
+  }
+}
+
+# Internet Gateway para tráfego externo
+resource "aws_internet_gateway" "igw_techstock" {
+  vpc_id = aws_vpc.vpc_techstock_cristiano.id
+
+  tags = {
+    Name = "igw-techstock-cristiano"
+  }
+}
+
+# Sub-rede Pública (para NAT Gateway e ALB futuro)
+resource "aws_subnet" "subnet_pub_cristiano" {
+  vpc_id            = aws_vpc.vpc_techstock_cristiano.id
+  cidr_block        = "10.0.0.0/24"
+  availability_zone = "us-east-1a"
+
+  tags = {
+    Name = "subnet-pub-cristiano"
   }
 }
 
@@ -43,6 +71,65 @@ resource "aws_subnet" "subnet_priv_db_cristiano" {
   tags = {
     Name = "subnet-priv-db-cristiano"
   }
+}
+
+# NAT Gateway para saída das sub-redes privadas
+resource "aws_eip" "nat_eip" {
+  domain = "vpc"
+}
+
+resource "aws_nat_gateway" "nat_techstock" {
+  allocation_id = aws_eip.nat_eip.id
+  subnet_id     = aws_subnet.subnet_pub_cristiano.id
+
+  tags = {
+    Name = "nat-techstock-cristiano"
+  }
+
+  depends_on = [aws_internet_gateway.igw_techstock]
+}
+
+# Tabela de Rotas Pública
+resource "aws_route_table" "rt_pub_techstock" {
+  vpc_id = aws_vpc.vpc_techstock_cristiano.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.igw_techstock.id
+  }
+
+  tags = {
+    Name = "rt-pub-techstock-cristiano"
+  }
+}
+
+resource "aws_route_table_association" "rta_pub_techstock" {
+  subnet_id      = aws_subnet.subnet_pub_cristiano.id
+  route_table_id = aws_route_table.rt_pub_techstock.id
+}
+
+# Tabela de Rotas Privada (direciona saída para o NAT Gateway)
+resource "aws_route_table" "rt_priv_techstock" {
+  vpc_id = aws_vpc.vpc_techstock_cristiano.id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat_techstock.id
+  }
+
+  tags = {
+    Name = "rt-priv-techstock-cristiano"
+  }
+}
+
+resource "aws_route_table_association" "rta_priv_backend" {
+  subnet_id      = aws_subnet.subnet_priv_backend_cristiano.id
+  route_table_id = aws_route_table.rt_priv_techstock.id
+}
+
+resource "aws_route_table_association" "rta_priv_db" {
+  subnet_id      = aws_subnet.subnet_priv_db_cristiano.id
+  route_table_id = aws_route_table.rt_priv_techstock.id
 }
 
 # ==========================================
@@ -226,7 +313,51 @@ resource "aws_db_instance" "postgres_db_cristiano" {
 }
 
 # ==========================================
-# 6. OUTPUTS (ORGANIZADOS NO FINAL)
+# 5. DADOS (RDS POSTGRESQL PARA POWER BI)
+# ==========================================
+
+# ... (bloco rds mantido, apenas para referência de posicionamento)
+
+# ==========================================
+# 6. CONECTIVIDADE VPN (LADO AWS)
+# ==========================================
+
+# Gateway Privado Virtual (O lado da AWS do túnel VPN)
+resource "aws_vpn_gateway" "vgw_techstock_cristiano" {
+  vpc_id = aws_vpc.vpc_techstock_cristiano.id
+
+  tags = {
+    Name = "vgw-techstock-cristiano"
+  }
+}
+
+# Customer Gateway (Representa o Gateway da Azure na AWS)
+# IMPORTANTE: O IP 'bgp_asn' e 'public_ip' serão ajustados após o setup da Azure
+resource "aws_customer_gateway" "cgw_to_azure_cristiano" {
+  bgp_asn    = 65000
+  ip_address = "1.2.3.4" # Placeholder: Substituir pelo IP Público do VPN Gateway da Azure
+  type       = "ipsec.1"
+
+  tags = {
+    Name = "cgw-to-azure-cristiano"
+  }
+}
+
+# Conexão VPN (Configuração do Túnel IPSec)
+# Esta configuração será finalizada quando tivermos os dados da Azure
+resource "aws_vpn_connection" "vpn_aws_azure_cristiano" {
+  vpn_gateway_id      = aws_vpn_gateway.vgw_techstock_cristiano.id
+  customer_gateway_id = aws_customer_gateway.cgw_to_azure_cristiano.id
+  type                = "ipsec.1"
+  static_routes_only  = true
+
+  tags = {
+    Name = "vpn-aws-azure-cristiano"
+  }
+}
+
+# ==========================================
+# 7. OUTPUTS (ORGANIZADOS NO FINAL)
 # ==========================================
 
 output "s3_website_url" {
